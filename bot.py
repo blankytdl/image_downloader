@@ -124,6 +124,11 @@ ImageFile.MAXBLOCK = 64 * 1024 * 1024  # large JPEG/PNG encodes fail with the de
 ImageFile.LOAD_TRUNCATED_IMAGES = False
 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
 
+# Self-ping (keeps a Render free web service from spinning down after 15 min without inbound traffic).
+# Render injects RENDER_EXTERNAL_URL automatically; SELF_PING_URL overrides it. Disabled when neither is set.
+SELF_PING_URL = (_env("SELF_PING_URL") or _env("RENDER_EXTERNAL_URL")).rstrip("/")
+SELF_PING_INTERVAL = _read_int_env("SELF_PING_INTERVAL", 600, 60, 840)   # must stay below Render's 15 min idle limit
+
 DEFAULT_PROVIDER = os.getenv("DEFAULT_PROVIDER", "pexels").lower()
 DEFAULT_COUNT = 10
 WEB_ENGINE_DEFAULT_COUNT = 15
@@ -2564,8 +2569,28 @@ async def run_search_job(
 
 
 # ---------------------------------------------------------------------------
-# Health endpoint (Deplexo / Docker hosts expect something listening on $PORT)
+# Health endpoint + self-ping (Render / Docker hosts expect something listening on $PORT)
 # ---------------------------------------------------------------------------
+
+async def self_ping_loop(url: str, interval: int):
+    """
+    Hit our own PUBLIC url every `interval` seconds. Render free web services sleep after
+    15 minutes without inbound requests, and a sleeping service stops polling Telegram.
+    The request must go through the public URL (not localhost) so Render sees it as traffic.
+    """
+    await asyncio.sleep(60)   # let the service finish booting / get routed first
+    timeout = aiohttp.ClientTimeout(total=30)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        while True:
+            try:
+                async with session.get(f"{url}/health") as resp:
+                    logger.info("Self-ping %s/health -> HTTP %s", url, resp.status)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Self-ping failed (%s)", short_error(exc))
+            await asyncio.sleep(interval)
+
 
 async def start_health_server(app: Application):
     from aiohttp import web
@@ -2581,7 +2606,24 @@ async def start_health_server(app: Application):
     runner = web.AppRunner(web_app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
+    app.bot_data["health_runner"] = runner
     logger.info("Health check server listening on 0.0.0.0:%d", port)
+
+    if SELF_PING_URL:
+        # Keep a reference so the task is not garbage-collected.
+        app.bot_data["self_ping_task"] = asyncio.create_task(self_ping_loop(SELF_PING_URL, SELF_PING_INTERVAL))
+        logger.info("Self-ping enabled: %s/health every %ds", SELF_PING_URL, SELF_PING_INTERVAL)
+    else:
+        logger.info("Self-ping disabled (no RENDER_EXTERNAL_URL / SELF_PING_URL set)")
+
+
+async def stop_health_server(app: Application):
+    task = app.bot_data.get("self_ping_task")
+    if task:
+        task.cancel()
+    runner = app.bot_data.get("health_runner")
+    if runner:
+        await runner.cleanup()
 
 
 def main():
@@ -2596,7 +2638,7 @@ def main():
     app = (Application.builder().token(TELEGRAM_BOT_TOKEN).concurrent_updates(True)
            .connection_pool_size(32).pool_timeout(30)
            .connect_timeout(30).read_timeout(60).write_timeout(120)
-           .post_init(start_health_server).build())
+           .post_init(start_health_server).post_shutdown(stop_health_server).build())
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("providers", providers_cmd))

@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: image-downloader-bot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Required
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      # Provider keys (set the ones you use in the Render dashboard)
+      - key: PEXELS_API_KEY
+        sync: false
+      - key: PIXABAY_API_KEY
+        sync: false
+      - key: UNSPLASH_ACCESS_KEY
+        sync: false
+      - key: GIPHY_API_KEY
+        sync: false
+      - key: FREESOUND_API_KEY
+        sync: false
+      - key: GELBOORU_API_KEY
+        sync: false
+      - key: GELBOORU_USER_ID
+        sync: false
+      # Small-instance protection (free plan = 512 MB RAM)
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: CONCURRENT_DOWNLOADS
+        value: "3"
+      - key: GLOBAL_CONCURRENT_DOWNLOADS
+        value: "4"
+      - key: REENCODE_MAX_PIXELS
+        value: "40000000"
+      # Self-ping: RENDER_EXTERNAL_URL is injected by Render automatically.
+      - key: SELF_PING_INTERVAL
+        value: "600"

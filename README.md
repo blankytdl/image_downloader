@@ -87,3 +87,20 @@ need attribution — check each file's Commons page. Openverse forces commercial
 `Dockerfile` + `deplexo.yaml` are included; set variables in the host's environment tab. A health endpoint
 listens on `$PORT` (default 8080). Use `GLOBAL_CONCURRENT_DOWNLOADS=3` on 128 MB plans. Note that re-encoding
 very large (10K+) images needs RAM; on tiny containers prefer a lower threshold.
+
+## Deploying on Render (with self-ping)
+
+1. Push this folder to GitHub/GitLab.
+2. In Render: **New → Blueprint** and select the repo (it reads `render.yaml`), or **New → Web Service → Docker**.
+3. Set `TELEGRAM_BOT_TOKEN` and your provider keys in the **Environment** tab.
+4. Deploy. The bot listens on `$PORT` (Render sets it) and answers `/health`.
+
+**Self-ping:** free Render web services sleep after 15 minutes without inbound HTTP traffic, which would
+stop Telegram polling. The bot therefore requests its own public URL (`RENDER_EXTERNAL_URL`, injected by
+Render) at `/health` every `SELF_PING_INTERVAL` seconds (default 600, allowed 60-840). Look for
+`Self-ping ... -> HTTP 200` in the logs. Set `SELF_PING_URL` to override the URL; with neither variable set
+(e.g. locally) pinging is disabled.
+
+Notes: the free plan has 512 MB RAM, so `render.yaml` ships conservative limits (`MAX_CONCURRENT_JOBS=1`,
+`REENCODE_MAX_PIXELS=40000000`). Self-ping uses your monthly free instance hours (750 h covers one always-on service).
+Run only one instance of the bot per token, otherwise Telegram returns a "Conflict" error.
