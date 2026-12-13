@@ -8,8 +8,8 @@ Main menu (send any word or phrase):
                  Commons), or a random mix of all of them
     2. GIF    -> Giphy
     3. Sound  -> Freesound (CC0 / Attribution only)
-    4. Anime  -> Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, or a
-                 random mix of all of them (safe-rated only)
+    4. Anime  -> Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, a random
+                 mix of all of them (safe-rated only), or NSFW (explicit)
 
 Power users can also use:
 
@@ -556,6 +556,7 @@ MOEBOORU_SORT_TAGS = {                  # Yande.re + Konachan (Moebooru)
     "random": "order:random",
 }
 SAFE_RATINGS = {"s", "safe", "g", "general"}
+NSFW_RATINGS = {"e", "explicit"}
 
 
 def _dedupe_by_url(items: List[ImageResult]) -> List[ImageResult]:
@@ -594,11 +595,13 @@ async def _gelbooru_style_fetch(session, url: str, tag_string: str, limit: int, 
     return data if isinstance(data, list) else []
 
 
-def _parse_gelbooru_style(data, source: str, image_base: str, min_score: int) -> List[ImageResult]:
+def _parse_gelbooru_style(data, source: str, image_base: str, min_score: int,
+                          nsfw: bool = False) -> List[ImageResult]:
+    allowed_ratings = NSFW_RATINGS if nsfw else SAFE_RATINGS
     results = []
     for post in data:
-        if not isinstance(post, dict) or str(post.get("rating", "")).lower() not in SAFE_RATINGS:
-            continue  # explicit safe rating only
+        if not isinstance(post, dict) or str(post.get("rating", "")).lower() not in allowed_ratings:
+            continue  # explicit rating check (safe by default, NSFW only when asked)
         score = _safe_int(post.get("score"))
         if score < min_score:
             continue
@@ -621,8 +624,9 @@ async def _gelbooru_style_search(session, *, url, source, image_base, safe_tag, 
     min_score = _safe_int(kwargs.get("minscore"))
     sort_choice = kwargs.get("sort", "score")
     min_dimension = _safe_int(kwargs.get("min_dimension"))
+    nsfw = bool(kwargs.get("nsfw"))
     limit = max(min(count * 3, 100), 10)
-    base = _split_tags(query) + [safe_tag]
+    base = _split_tags(query) + ["rating:explicit" if nsfw else safe_tag]
     sort_tag = BOORU_SORT_GELBOORU.get(sort_choice, BOORU_SORT_GELBOORU["score"])
 
     async def run(extra: List[str]):
@@ -644,7 +648,7 @@ async def _gelbooru_style_search(session, *, url, source, image_base, safe_tag, 
     data = [p for b in ok for p in b]
     if not data and min_dimension:   # server-side size filter gave nothing -> plain query; filtered after download
         data = await run([])
-    return _finish_booru(_parse_gelbooru_style(data, source, image_base, min_score), sort_choice)
+    return _finish_booru(_parse_gelbooru_style(data, source, image_base, min_score, nsfw), sort_choice)
 
 
 async def search_safebooru(session, query: str, count: int, **kwargs) -> List[ImageResult]:
@@ -727,7 +731,8 @@ MOEBOORU_HOSTS = {
 }
 
 
-async def _moebooru_fetch(session, source: str, tag_string: str, limit: int) -> list:
+async def _moebooru_fetch(session, source: str, tag_string: str, limit: int,
+                          nsfw: bool = False) -> list:
     """
     Query Yande.re / Konachan. Tries every known host and both API paths, and retries a
     403 with a minimal browser header set. Logs what the server answered so a block
@@ -735,7 +740,11 @@ async def _moebooru_fetch(session, source: str, tag_string: str, limit: int) -> 
     """
     last_exc: Optional[BaseException] = None
     proxy = BOORU_PROXY or None
-    for host in MOEBOORU_HOSTS[source]:
+    hosts = list(MOEBOORU_HOSTS[source])
+    if nsfw:
+        # konachan.net only serves the safe subset; explicit searches need konachan.com first.
+        hosts.reverse()
+    for host in hosts:
         for path in ("/post.json", "/post/index.json"):
             status = None
             for variant in (0, 1):
@@ -767,13 +776,14 @@ async def _moebooru_search(source: str, session, query: str, count: int, **kwarg
     min_score = _safe_int(kwargs.get("minscore"))
     sort_choice = kwargs.get("sort", "score")
     min_dimension = _safe_int(kwargs.get("min_dimension"))
+    nsfw = bool(kwargs.get("nsfw"))
     limit = max(min(count * 3, 100), 10)
-    base = _split_tags(query) + ["rating:safe",   # forced, not user-overridable
+    base = _split_tags(query) + ["rating:explicit" if nsfw else "rating:safe",
                                  MOEBOORU_SORT_TAGS.get(sort_choice, MOEBOORU_SORT_TAGS["score"])]
 
     async def run(extra: List[str]):
         try:
-            return await _moebooru_fetch(session, source, " ".join(base + extra), limit)
+            return await _moebooru_fetch(session, source, " ".join(base + extra), limit, nsfw=nsfw)
         except Exception:
             if extra:
                 return []
@@ -789,8 +799,9 @@ async def _moebooru_search(source: str, session, query: str, count: int, **kwarg
         data = await run([])
 
     results = []
+    allowed_ratings = NSFW_RATINGS if nsfw else SAFE_RATINGS
     for post in data:
-        if not isinstance(post, dict) or post.get("rating") != "s":
+        if not isinstance(post, dict) or str(post.get("rating", "")).lower() not in allowed_ratings:
             continue
         score = _safe_int(post.get("score"))
         file_url = post.get("file_url")
@@ -857,10 +868,11 @@ async def _danbooru_rate_limit():
         _DANBOORU_LAST_REQUEST = time.monotonic()
 
 
-async def _danbooru_get_json(session, path: str, params: dict):
+async def _danbooru_get_json(session, path: str, params: dict, safe_first: bool = True):
     """Safe-mode Danbooru first, then the main host with rating:g still forced."""
     headers, auth = _danbooru_headers(), _danbooru_auth()
-    hosts = ("https://safebooru.donmai.us", "https://danbooru.donmai.us")
+    hosts = ("https://safebooru.donmai.us", "https://danbooru.donmai.us") if safe_first \
+        else ("https://danbooru.donmai.us",)   # explicit posts never exist on the safe host
     for host_index, host in enumerate(hosts):
         for attempt in range(2):
             await _danbooru_rate_limit()
@@ -892,19 +904,21 @@ async def search_danbooru_safe(session, query: str, count: int, **kwargs) -> Lis
     min_score = _safe_int(kwargs.get("minscore"))
     sort_choice = kwargs.get("sort", "score")
     min_dimension = _safe_int(kwargs.get("min_dimension"))
+    nsfw = bool(kwargs.get("nsfw"))
+    rating_tag = "rating:e" if nsfw else "rating:g"
     tags_in = _split_tags(query)
     user_tag = tags_in[0] if tags_in else ""     # anonymous accounts: 1 ordinary tag + metatags
     limit = max(min(count * 3, 100), 10)
 
     async def run(extra: List[str]):
-        tags = [t for t in (user_tag, "rating:g") if t] + extra
+        tags = [t for t in (user_tag, rating_tag) if t] + extra
         if sort_choice == "score":
             tags.append("order:score")
         params = {"tags": " ".join(tags), "limit": limit}
         if sort_choice == "random":
             params["random"] = "true"
         try:
-            data = await _danbooru_get_json(session, "/posts.json", params)
+            data = await _danbooru_get_json(session, "/posts.json", params, safe_first=not nsfw)
         except Exception:
             if extra:
                 return []
@@ -921,8 +935,9 @@ async def search_danbooru_safe(session, query: str, count: int, **kwargs) -> Lis
         data = await run([])
 
     results = []
+    allowed_rating = "e" if nsfw else "g"
     for post in data:
-        if not isinstance(post, dict) or post.get("rating") != "g":
+        if not isinstance(post, dict) or post.get("rating") != allowed_rating:
             continue
         score = _safe_int(post.get("score"))
         file_url = post.get("file_url") or post.get("large_file_url")
@@ -961,6 +976,17 @@ ANIME_PROVIDER_NAMES = ("safebooru", "yandere", "konachan", "danbooru", "gelboor
 async def search_anime_mix(session, query: str, count: int, **kwargs) -> List[ImageResult]:
     kwargs = {**kwargs, "sort": "random"}
     return await _mix_providers(ANIME_PROVIDER_NAMES, session, query, count, "anime", **kwargs)
+
+
+# NSFW mix: explicit-rated only. Safebooru is omitted (safe-only site); the
+# remaining four boorus serve explicit art and are queried with rating:explicit.
+NSFW_PROVIDER_NAMES = ("yandere", "konachan", "danbooru", "gelbooru")
+
+
+async def search_nsfw_mix(session, query: str, count: int, **kwargs) -> List[ImageResult]:
+    kwargs = {**kwargs, "sort": "random", "nsfw": True}
+    return await _mix_providers(NSFW_PROVIDER_NAMES, session, query, count, "NSFW", **kwargs)
+
 
 async def search_google_cse(session: aiohttp.ClientSession, query: str, count: int, **kwargs) -> List[ImageResult]:
     """
@@ -1163,6 +1189,7 @@ PROVIDERS = {
     "danbooru": search_danbooru_safe,
     "gelbooru": search_gelbooru,
     "animemix": search_anime_mix,
+    "nsfw": search_nsfw_mix,
     # gif / sound
     "giphy": search_giphy,
     "freesound": search_freesound,
@@ -1180,7 +1207,7 @@ DEPRECATED_PROVIDERS = {
     ),
 }
 
-ANIME_CATEGORY_IDS = set(ANIME_PROVIDER_NAMES) | {"animemix"}
+ANIME_CATEGORY_IDS = set(ANIME_PROVIDER_NAMES) | {"animemix", "nsfw"}
 
 # Anime/GIF/audio art is often portrait or odd-aspect -- skip the landscape filter.
 SKIP_ORIENTATION_FILTER = ANIME_CATEGORY_IDS | {"giphy", "tenor", "freesound"}
@@ -1686,7 +1713,8 @@ START_TEXT = (
     "1️⃣ Stock — Pexels, Pixabay, Unsplash, Openverse, Open Media, or a random mix of all\n"
     "2️⃣ GIF — Giphy\n"
     "3️⃣ Sound — Freesound sound effects\n"
-    "4️⃣ Anime — Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, or a random mix of all\n\n"
+    "4️⃣ Anime — Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, or a random mix of all\n"
+    "5️⃣ NSFW — explicit-rated art from Yande.re, Konachan, Danbooru, Gelbooru\n\n"
     "After you pick a source, the bot suggests related words/tags for what you typed.\n"
     "Then choose count, resolution (anime also offers 6K/7K/8K/10K+) and delivery "
     "(one zip, or one file at a time).\n\n"
@@ -1870,13 +1898,15 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "1. Stock: Pexels, Pixabay, Unsplash, Openverse, Open Media (Wikimedia Commons), or 🎲 random from all\n"
         "2. GIF (Giphy)\n"
         "3. Sound (Freesound, CC0/Attribution only)\n"
-        "4. Anime: Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, or 🎲 random from all\n\n"
+        "4. Anime: Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, or 🎲 random from all\n"
+        "5. NSFW: explicit-rated art from Yande.re, Konachan, Danbooru, Gelbooru (random mix)\n\n"
         "Every path first offers suggestions for your word (tags for anime, related terms for stock/sound, Giphy tags for GIF), "
         "then asks for count (5-30), minimum resolution and delivery (one zip, or one file at a time). "
         "Anime resolution also offers 6K+, 7K+, 8K+, 10K+ and a custom 6000-30000 px threshold, "
         "measured on the image's longest side. Images over Telegram's 50 MB limit are re-encoded "
         "as same-size JPEG so they can still be delivered.\n\n"
-        "Anime sources only return safe/general-rated art. Gelbooru needs GELBOORU_API_KEY and "
+        "The regular Anime sources only return safe/general-rated art; the NSFW option searches\n"
+        "explicit posts instead (Safebooru is excluded because it is safe-only). Gelbooru needs GELBOORU_API_KEY and\n"
         "GELBOORU_USER_ID. Konachan / Yande.re / Safebooru / Danbooru need no key. "
         "In the random mix, a source that is blocked or unconfigured is skipped and reported.\n\n"
         "FULL CONTROL\n"
@@ -1987,6 +2017,7 @@ ANIME_MENU = [
     ("🅳 Danbooru", "danbooru"),
     ("🅶 Gelbooru", "gelbooru"),
     ("🎲 Random from all", "animemix"),
+    ("🔞 NSFW (explicit)", "nsfw"),
 ]
 # wizard category id -> provider used
 CATEGORY_PROVIDER = {
@@ -2133,7 +2164,7 @@ async def suggest_terms(category: str, text: str, limit: int = 8) -> List[str]:
 
 async def _suggestions_for(entry: dict, text: str) -> List[str]:
     category = entry["category"]
-    if category == "animemix":
+    if category in ("animemix", "nsfw"):
         # Booru tags from two fast keyless sites, interleaved.
         lists = await asyncio.gather(
             autocomplete_with_fallbacks(safebooru_autocomplete, text),
@@ -2153,9 +2184,10 @@ async def _continue_after_query(reply, entry: dict, search_id: str, prefix: str 
     """The search term is settled: go to sort (if the source has one) or straight to count."""
     category = entry["category"]
     count_kb = _wiz_kb([[(str(n), f"wz|count|{n}|{search_id}") for n in COUNT_OPTIONS]])
-    if category == "animemix":
+    if category in ("animemix", "nsfw"):
         entry["sort"] = "random"
-        await reply(f"{prefix}🎲 Random mix. How many results?", reply_markup=count_kb)
+        label = "🔞 NSFW (explicit) mix" if category == "nsfw" else "🎲 Random mix"
+        await reply(f"{prefix}{label}. How many results?", reply_markup=count_kb)
         return
     if category in ANIME_CATEGORY_IDS:
         options = ANIME_SITE_SORT_OPTIONS[entry["provider"]]
@@ -2449,7 +2481,7 @@ async def run_search_job(
                                 if i.width <= 0 or i.height <= 0 or max(i.width, i.height) >= min_dimension]
                     filtered.sort(key=lambda i: (max(i.width, i.height), i.score or 0), reverse=True)
                     # Known-large first, but keep sources represented in a random mix.
-                    if provider == "animemix":
+                    if provider in ("animemix", "nsfw"):
                         filtered.sort(key=lambda i: (0 if i.width > 0 and i.height > 0 else 1, random.random()))
 
                 chosen = filtered[:candidate_cap]

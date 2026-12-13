@@ -1,6 +1,6 @@
 # Telegram Media Search & Download Bot
 
-Send the bot any word or phrase and pick from a 4-item menu:
+Send the bot any word or phrase and pick from a 5-item menu:
 
 | # | Menu | Sources |
 |---|------|---------|
@@ -8,13 +8,15 @@ Send the bot any word or phrase and pick from a 4-item menu:
 | 2 | **GIF** | Giphy |
 | 3 | **Sound** | Freesound (CC0 / Attribution only) |
 | 4 | **Anime** | Safebooru, Yande.re, Konachan, Danbooru, Gelbooru, **🎲 Random from all** |
+| 5 | **NSFW** | Explicit-rated art from Yande.re, Konachan, Danbooru, Gelbooru (**🎲 random mix**) |
 
 After you pick a source the bot offers **suggestions** for your word — site tags for anime sources
 (Safebooru/Yande.re/Konachan/Danbooru/Gelbooru, and a merged list for the anime mix), Giphy tag suggestions for GIF,
 and related/completed terms (Datamuse, keyless) for stock and sound. Tap one, keep your own text, or type something else;
 if nothing is found the search simply continues as typed. Then choose count (5–30), minimum resolution, and delivery (📦 one zip, or 🖼 🖼 one file at a time).
 Anime resolution also offers **6K+ / 7K+ / 8K+ / 10K+ / custom (6000–30000 px)**, measured on the
-longest side of the real downloaded file. Anime sources only return safe/general-rated art.
+longest side of the real downloaded file. The regular anime sources only return safe/general-rated art;
+the **NSFW** option instead searches explicit-rated posts (Safebooru is excluded because it is safe-only).
 
 ```bash
 pip install -r requirements.txt
@@ -24,7 +26,7 @@ python bot.py
 
 Power commands: `/search <query> [count] [provider] [type:png|jpg|gif] [minscore:N]`
 (providers: pexels pixabay unsplash openverse openmedia stockmix safebooru yandere konachan danbooru
-gelbooru animemix giphy freesound google serpapi), `/overlay`, `/providers`, `/help`.
+gelbooru animemix nsfw giphy freesound google serpapi), `/overlay`, `/providers`, `/help`.
 
 ## Keys
 
